@@ -1,13 +1,11 @@
 """
-Zep实体读取与过滤服务
-从Zep图谱中读取节点，筛选出符合预定义实体类型的节点
+Graphiti 实体读取与过滤服务 (menggantikan ZepEntityReader)
+从 Neo4j/Graphiti 图谱中读取节点，筛选出符合预定义实体类型的节点
 """
 
 import time
 from typing import Dict, Any, List, Optional, Set, Callable, TypeVar
 from dataclasses import dataclass, field
-
-from zep_cloud.client import Zep
 
 from ..config import Config
 from ..utils.logger import get_logger
@@ -70,20 +68,18 @@ class FilteredEntities:
 
 class ZepEntityReader:
     """
-    Zep实体读取与过滤服务
+    Graphiti 实体读取与过滤服务 (nama dipertahankan untuk kompatibilitas)
     
     主要功能：
-    1. 从Zep图谱读取所有节点
+    1. 从 Neo4j/Graphiti 图谱读取所有节点
     2. 筛选出符合预定义实体类型的节点（Labels不只是Entity的节点）
     3. 获取每个实体的相关边和关联节点信息
     """
     
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or Config.ZEP_API_KEY
-        if not self.api_key:
-            raise ValueError("ZEP_API_KEY 未配置")
-        
-        self.client = Zep(api_key=self.api_key)
+        # api_key tidak dipakai lagi; koneksi lewat Config NEO4J_*
+        # Parameter dipertahankan agar tidak breaking caller existing.
+        pass
     
     def _call_with_retry(
         self, 
@@ -126,87 +122,71 @@ class ZepEntityReader:
     
     def get_all_nodes(self, graph_id: str) -> List[Dict[str, Any]]:
         """
-        获取图谱的所有节点（分页获取）
-
-        Args:
-            graph_id: 图谱ID
-
-        Returns:
-            节点列表
+        获取图谱的所有节点（via Neo4j Cypher）
         """
         logger.info(f"获取图谱 {graph_id} 的所有节点...")
-
-        nodes = fetch_all_nodes(self.client, graph_id)
-
-        nodes_data = []
-        for node in nodes:
-            nodes_data.append({
-                "uuid": getattr(node, 'uuid_', None) or getattr(node, 'uuid', ''),
-                "name": node.name or "",
-                "labels": node.labels or [],
-                "summary": node.summary or "",
-                "attributes": node.attributes or {},
-            })
-
-        logger.info(f"共获取 {len(nodes_data)} 个节点")
-        return nodes_data
+        nodes = fetch_all_nodes(graph_id)
+        logger.info(f"共获取 {len(nodes)} 个节点")
+        return nodes
 
     def get_all_edges(self, graph_id: str) -> List[Dict[str, Any]]:
         """
-        获取图谱的所有边（分页获取）
-
-        Args:
-            graph_id: 图谱ID
-
-        Returns:
-            边列表
+        获取图谱的所有边（via Neo4j Cypher）
         """
         logger.info(f"获取图谱 {graph_id} 的所有边...")
-
-        edges = fetch_all_edges(self.client, graph_id)
-
-        edges_data = []
-        for edge in edges:
-            edges_data.append({
-                "uuid": getattr(edge, 'uuid_', None) or getattr(edge, 'uuid', ''),
-                "name": edge.name or "",
-                "fact": edge.fact or "",
-                "source_node_uuid": edge.source_node_uuid,
-                "target_node_uuid": edge.target_node_uuid,
-                "attributes": edge.attributes or {},
-            })
-
-        logger.info(f"共获取 {len(edges_data)} 条边")
-        return edges_data
+        edges = fetch_all_edges(graph_id)
+        logger.info(f"共获取 {len(edges)} 条边")
+        return edges
     
     def get_node_edges(self, node_uuid: str) -> List[Dict[str, Any]]:
         """
-        获取指定节点的所有相关边（带重试机制）
-        
+        获取指定节点的所有相关边（via Neo4j Cypher）
+
         Args:
             node_uuid: 节点UUID
-            
+
         Returns:
             边列表
         """
         try:
-            # 使用重试机制调用Zep API
-            edges = self._call_with_retry(
-                func=lambda: self.client.graph.node.get_entity_edges(node_uuid=node_uuid),
-                operation_name=f"获取节点边(node={node_uuid[:8]}...)"
+            from neo4j import GraphDatabase  # type: ignore
+
+            driver = GraphDatabase.driver(
+                Config.NEO4J_URI,
+                auth=(Config.NEO4J_USER, Config.NEO4J_PASSWORD)
             )
-            
-            edges_data = []
-            for edge in edges:
-                edges_data.append({
-                    "uuid": getattr(edge, 'uuid_', None) or getattr(edge, 'uuid', ''),
-                    "name": edge.name or "",
-                    "fact": edge.fact or "",
-                    "source_node_uuid": edge.source_node_uuid,
-                    "target_node_uuid": edge.target_node_uuid,
-                    "attributes": edge.attributes or {},
-                })
-            
+            with driver.session() as session:
+                result = session.run(
+                    """
+                    MATCH (src:Entity {uuid: $uid})-[r:RELATES_TO]->(tgt:Entity)
+                    RETURN r.uuid AS uuid, r.name AS name, r.fact AS fact,
+                           src.uuid AS src_uuid, tgt.uuid AS tgt_uuid, properties(r) AS props
+                    UNION
+                    MATCH (src2:Entity)-[r2:RELATES_TO]->(tgt2:Entity {uuid: $uid})
+                    RETURN r2.uuid AS uuid, r2.name AS name, r2.fact AS fact,
+                           src2.uuid AS src_uuid, tgt2.uuid AS tgt_uuid, properties(r2) AS props
+                    """,
+                    uid=node_uuid
+                )
+                edges_data = []
+                seen: set = set()
+                for record in result:
+                    eid = record['uuid']
+                    if eid in seen:
+                        continue
+                    seen.add(eid)
+                    props = dict(record['props'] or {})
+                    for k in ('uuid', 'name', 'fact', 'group_id'):
+                        props.pop(k, None)
+                    edges_data.append({
+                        "uuid": eid or '',
+                        "name": record['name'] or '',
+                        "fact": record['fact'] or '',
+                        "source_node_uuid": record['src_uuid'] or '',
+                        "target_node_uuid": record['tgt_uuid'] or '',
+                        "attributes": props,
+                    })
+            driver.close()
             return edges_data
         except Exception as e:
             logger.warning(f"获取节点 {node_uuid} 的边失败: {str(e)}")
@@ -336,36 +316,56 @@ class ZepEntityReader:
         entity_uuid: str
     ) -> Optional[EntityNode]:
         """
-        获取单个实体及其完整上下文（边和关联节点，带重试机制）
-        
+        Mengambil entitas tunggal + konteks lengkap (edge + related nodes) via Neo4j.
+
         Args:
-            graph_id: 图谱ID
-            entity_uuid: 实体UUID
-            
+            graph_id: graph group_id (untuk ambil semua node terkait)
+            entity_uuid: UUID entitas
+
         Returns:
-            EntityNode或None
+            EntityNode atau None
         """
         try:
-            # 使用重试机制获取节点
-            node = self._call_with_retry(
-                func=lambda: self.client.graph.node.get(uuid_=entity_uuid),
-                operation_name=f"获取节点详情(uuid={entity_uuid[:8]}...)"
+            from neo4j import GraphDatabase  # type: ignore
+
+            driver = GraphDatabase.driver(
+                Config.NEO4J_URI,
+                auth=(Config.NEO4J_USER, Config.NEO4J_PASSWORD)
             )
-            
-            if not node:
-                return None
-            
-            # 获取节点的边
+            node_data = None
+            with driver.session() as session:
+                r = session.run(
+                    "MATCH (n:Entity {uuid: $uid}) "
+                    "RETURN n.uuid AS uuid, n.name AS name, labels(n) AS labels, "
+                    "n.summary AS summary, properties(n) AS props",
+                    uid=entity_uuid
+                )
+                record = r.single()
+                if not record:
+                    driver.close()
+                    return None
+
+                props = dict(record['props'] or {})
+                for k in ('uuid', 'name', 'summary', 'group_id',
+                          'name_embedding', 'summary_embedding'):
+                    props.pop(k, None)
+                raw_labels = record['labels'] or []
+                clean_labels = [lbl for lbl in raw_labels if lbl not in ('__Entity__',)]
+                node_data = {
+                    "uuid": record['uuid'] or '',
+                    "name": record['name'] or '',
+                    "labels": clean_labels,
+                    "summary": record['summary'] or '',
+                    "attributes": props,
+                }
+            driver.close()
+
+            # Ambil edges via metode yang sudah dimigrasi ke neo4j
             edges = self.get_node_edges(entity_uuid)
-            
-            # 获取所有节点用于关联查找
-            all_nodes = self.get_all_nodes(graph_id)
-            node_map = {n["uuid"]: n for n in all_nodes}
-            
-            # 处理相关边和节点
+
+            # Related edges dan nodes
             related_edges = []
-            related_node_uuids = set()
-            
+            related_node_uuids: set = set()
             for edge in edges:
                 if edge["source_node_uuid"] == entity_uuid:
                     related_edges.append({
@@ -383,29 +383,25 @@ class ZepEntityReader:
                         "source_node_uuid": edge["source_node_uuid"],
                     })
                     related_node_uuids.add(edge["source_node_uuid"])
-            
-            # 获取关联节点信息
-            related_nodes = []
-            for related_uuid in related_node_uuids:
-                if related_uuid in node_map:
-                    related_node = node_map[related_uuid]
-                    related_nodes.append({
-                        "uuid": related_node["uuid"],
-                        "name": related_node["name"],
-                        "labels": related_node["labels"],
-                        "summary": related_node.get("summary", ""),
-                    })
-            
+
+            all_nodes = self.get_all_nodes(graph_id)
+            node_map = {n["uuid"]: n for n in all_nodes}
+            related_nodes = [
+                {"uuid": node_map[ru]["uuid"], "name": node_map[ru]["name"],
+                 "labels": node_map[ru]["labels"], "summary": node_map[ru].get("summary", "")}
+                for ru in related_node_uuids if ru in node_map
+            ]
+
             return EntityNode(
-                uuid=getattr(node, 'uuid_', None) or getattr(node, 'uuid', ''),
-                name=node.name or "",
-                labels=node.labels or [],
-                summary=node.summary or "",
-                attributes=node.attributes or {},
+                uuid=node_data["uuid"],
+                name=node_data["name"],
+                labels=node_data["labels"],
+                summary=node_data["summary"],
+                attributes=node_data["attributes"],
                 related_edges=related_edges,
                 related_nodes=related_nodes,
             )
-            
+
         except Exception as e:
             logger.error(f"获取实体 {entity_uuid} 失败: {str(e)}")
             return None

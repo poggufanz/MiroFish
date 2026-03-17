@@ -14,6 +14,7 @@ from ..services.oasis_profile_generator import OasisProfileGenerator
 from ..services.simulation_manager import SimulationManager, SimulationStatus
 from ..services.simulation_runner import SimulationRunner, RunnerStatus
 from ..utils.logger import get_logger
+from ..utils.neo4j_guard import check_neo4j_connectivity
 from ..models.project import ProjectManager
 
 logger = get_logger('mirofish.api.simulation')
@@ -56,10 +57,11 @@ def get_graph_entities(graph_id: str):
         enrich: 是否获取相关边信息（默认true）
     """
     try:
-        if not Config.ZEP_API_KEY:
+        neo4j_check = check_neo4j_connectivity()
+        if not neo4j_check["ok"]:
             return jsonify({
                 "success": False,
-                "error": "ZEP_API_KEY未配置"
+                "error": neo4j_check["message"]
             }), 500
         
         entity_types_str = request.args.get('entity_types', '')
@@ -93,10 +95,11 @@ def get_graph_entities(graph_id: str):
 def get_entity_detail(graph_id: str, entity_uuid: str):
     """获取单个实体的详细信息"""
     try:
-        if not Config.ZEP_API_KEY:
+        neo4j_check = check_neo4j_connectivity()
+        if not neo4j_check["ok"]:
             return jsonify({
                 "success": False,
-                "error": "ZEP_API_KEY未配置"
+                "error": neo4j_check["message"]
             }), 500
         
         reader = ZepEntityReader()
@@ -126,10 +129,11 @@ def get_entity_detail(graph_id: str, entity_uuid: str):
 def get_entities_by_type(graph_id: str, entity_type: str):
     """获取指定类型的所有实体"""
     try:
-        if not Config.ZEP_API_KEY:
+        neo4j_check = check_neo4j_connectivity()
+        if not neo4j_check["ok"]:
             return jsonify({
                 "success": False,
-                "error": "ZEP_API_KEY未配置"
+                "error": neo4j_check["message"]
             }), 500
         
         enrich = request.args.get('enrich', 'true').lower() == 'true'

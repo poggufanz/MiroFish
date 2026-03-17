@@ -1133,6 +1133,51 @@ class ReportAgent:
                 desc_parts.append(f"  参数: {params_desc}")
         return "\n".join(desc_parts)
     
+    def _get_simulation_context(self) -> Dict[str, Any]:
+        """获取图谱统计和事实用于规划大纲 (替换原 zep_tools.get_simulation_context)"""
+        context = {
+            'graph_statistics': {'total_nodes': 0, 'total_edges': 0, 'entity_types': {}},
+            'total_entities': 0,
+            'related_facts': []
+        }
+        try:
+            from neo4j import GraphDatabase  # type: ignore
+            driver = GraphDatabase.driver(Config.NEO4J_URI, auth=(Config.NEO4J_USER, Config.NEO4J_PASSWORD))
+            with driver.session() as session:
+                nodes_res = session.run("MATCH (n:Entity) RETURN labels(n) AS lbls, count(n) AS cnt")
+                total_nodes, total_entities = 0, 0
+                entity_types: Dict[str, int] = {}
+                for record in nodes_res:
+                    cnt = record['cnt']
+                    total_nodes += cnt
+                    total_entities += cnt
+                    labels = record['lbls'] or []
+                    for lbl in labels:
+                        if lbl not in ('Entity', 'Node'):
+                            entity_types[lbl] = entity_types.get(lbl, 0) + cnt
+                
+                edges_res = session.run("MATCH ()-[r:RELATES_TO]->() RETURN count(r) AS cnt")
+                total_edges = edges_res.single()['cnt']
+                
+                context['graph_statistics']['total_nodes'] = total_nodes
+                context['graph_statistics']['total_edges'] = total_edges
+                context['graph_statistics']['entity_types'] = entity_types
+                context['total_entities'] = total_entities
+            driver.close()
+            
+            # 使用 panorama_search 获取事实样本
+            pano_result = self.zep_tools.panorama_search(
+                graph_id=self.graph_id,
+                query=self.simulation_requirement,
+                include_expired=False
+            )
+            context['related_facts'] = getattr(pano_result, 'facts', [])[:20]
+            
+        except Exception as e:
+            logger.error(f"获取模拟上下文失败: {e}")
+            
+        return context
+
     def plan_outline(
         self, 
         progress_callback: Optional[Callable] = None
@@ -1153,11 +1198,8 @@ class ReportAgent:
         if progress_callback:
             progress_callback("planning", 0, "正在分析模拟需求...")
         
-        # 首先获取模拟上下文
-        context = self.zep_tools.get_simulation_context(
-            graph_id=self.graph_id,
-            simulation_requirement=self.simulation_requirement
-        )
+        # 首先获取模拟上下文 (使用Graphiti/Neo4j)
+        context = self._get_simulation_context()
         
         if progress_callback:
             progress_callback("planning", 30, "正在生成报告大纲...")
