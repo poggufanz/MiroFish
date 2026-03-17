@@ -13,7 +13,7 @@ logger = get_logger('mirofish.retry')
 
 
 def retry_with_backoff(
-    max_retries: int = 3,
+    max_retries: int = 1,
     initial_delay: float = 1.0,
     max_delay: float = 30.0,
     backoff_factor: float = 2.0,
@@ -34,7 +34,7 @@ def retry_with_backoff(
         on_retry: 重试时的回调函数 (exception, retry_count)
     
     Usage:
-        @retry_with_backoff(max_retries=3)
+        @retry_with_backoff(max_retries=1)
         def call_llm_api():
             ...
     """
@@ -78,7 +78,7 @@ def retry_with_backoff(
 
 
 def retry_with_backoff_async(
-    max_retries: int = 3,
+    max_retries: int = 1,
     initial_delay: float = 1.0,
     max_delay: float = 30.0,
     backoff_factor: float = 2.0,
@@ -136,7 +136,7 @@ class RetryableAPIClient:
     
     def __init__(
         self,
-        max_retries: int = 3,
+        max_retries: int = 1,
         initial_delay: float = 1.0,
         max_delay: float = 30.0,
         backoff_factor: float = 2.0

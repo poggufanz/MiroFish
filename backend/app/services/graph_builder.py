@@ -333,8 +333,8 @@ class GraphBuilderService:
                 
             except Exception as e:
                 if progress_callback:
-                    progress_callback(f"批次 {batch_num} 发送失败: {str(e)}", 0)
-                raise
+                    progress_callback(f"批次 {batch_num} 发送失败, 跳过: {str(e)}", 0)
+                continue
         
         return episode_uuids
     
