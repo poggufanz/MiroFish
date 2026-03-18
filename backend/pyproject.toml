@@ -54,3 +54,12 @@ dev = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+
+[tool.uv]
+# Resolve transitive conflict:
+# - camel-oasis==0.2.5 pins neo4j==5.23.0
+# - graphiti-core==0.28.2 requires neo4j>=5.26.0
+# We force Neo4j to Graphiti-compatible version for local/dev sync.
+override-dependencies = [
+    "neo4j>=5.26.0",
+]
